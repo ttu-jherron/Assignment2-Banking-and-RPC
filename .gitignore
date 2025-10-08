@@ -1,0 +1,18 @@
+cat <<EOF > .gitignore
+# Build outputs
+*.o
+*.log
+*.swp
+*.db
+
+# Binaries
+middleware/vb_server
+bank1/bank1_server
+bank2/bank2_server
+client/client
+
+# Misc
+.vscode/
+*~
+EOF
+
