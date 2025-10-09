@@ -1,8 +1,8 @@
 CXX      := g++
 CC       := cc
-CXXFLAGS := -std=c++17 -O2 -I/usr/include/tirpc -Icommon -Imiddleware
-CFLAGS   := -O2 -I/usr/include/tirpc -Icommon -Imiddleware
-LDFLAGS  := -ltirpc -lnsl
+CXXFLAGS := -std=c++17 -O2 -I/usr/include/tirpc -Icommon -Imiddleware -Ibank1 -Ibank2
+CFLAGS   := -O2 -I/usr/include/tirpc -Icommon -Imiddleware -Ibank1 -Ibank2
+LDFLAGS  := -ltirpc -lnsl -lsqlite3
 
 
 # Binaries
@@ -26,7 +26,9 @@ middleware/virtual_bank_xdr.o: middleware/virtual_bank_xdr.c middleware/virtual_
 middleware/vb_proc.o: middleware/vb_proc.cpp middleware/virtual_bank.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-$(VB_SERVER): middleware/virtual_bank_svc.o middleware/virtual_bank_xdr.o middleware/vb_proc.o
+$(VB_SERVER): middleware/virtual_bank_svc.o middleware/virtual_bank_xdr.o middleware/vb_proc.o \
+              bank1/bank1_clnt.o bank1/bank1_xdr.o \
+              bank2/bank2_clnt.o bank2/bank2_xdr.o
 	$(CXX) -o $@ $^ $(LDFLAGS)
 
 # --- Bank1 ---
@@ -41,6 +43,9 @@ bank1/bank1_xdr.o: bank1/bank1_xdr.c bank1/bank1.h
 
 bank1/bank1_proc.o: bank1/bank1_proc.cpp bank1/bank1.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+bank1/bank1_clnt.o: bank1/bank1_clnt.c bank1/bank1.h
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(B1_SERVER): bank1/bank1_svc.o bank1/bank1_xdr.o bank1/bank1_proc.o
 	$(CXX) -o $@ $^ $(LDFLAGS)
@@ -57,6 +62,9 @@ bank2/bank2_xdr.o: bank2/bank2_xdr.c bank2/bank2.h
 
 bank2/bank2_proc.o: bank2/bank2_proc.cpp bank2/bank2.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+bank2/bank2_clnt.o: bank2/bank2_clnt.c bank2/bank2.h
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(B2_SERVER): bank2/bank2_svc.o bank2/bank2_xdr.o bank2/bank2_proc.o
 	$(CXX) -o $@ $^ $(LDFLAGS)
