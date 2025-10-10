@@ -9,31 +9,35 @@
 
 
 // Middleware keeps persistent CLIENT* handles to Bank1 & Bank2
-
 static CLIENT* g_bank1_clnt = nullptr;
 static CLIENT* g_bank2_clnt = nullptr;
 
+// Initialize RPC clients to downstream bank servers and set timeouts
 __attribute__((constructor))
 static void vb_startup() {
     
     const char* bank1_host = "localhost";
     const char* bank2_host = "localhost";
 
-    g_bank1_clnt = clnt_create(bank1_host, BANK1_PROG, BANK_VERS, "netpath");
+    g_bank1_clnt = clnt_create(bank1_host, BANK1_PROG, 1, "tcp");
     if (!g_bank1_clnt) {
         clnt_pcreateerror("[VB] Failed to connect to Bank1");
         exit(1);
     }
 
-    g_bank2_clnt = clnt_create(bank2_host, BANK2_PROG, BANK_VERS, "netpath");
+    g_bank2_clnt = clnt_create(bank2_host, BANK2_PROG, 1, "tcp");
     if (!g_bank2_clnt) {
         clnt_pcreateerror("[VB] Failed to connect to Bank2");
         exit(1);
     }
+    struct timeval tv = {5, 0};
+    clnt_control(g_bank1_clnt, CLSET_TIMEOUT, (char*)&tv);
+    clnt_control(g_bank2_clnt, CLSET_TIMEOUT, (char*)&tv);
 
     fprintf(stderr, "[VB] Middleware connected to Bank1 & Bank2 RPC servers\n");
 }
 
+// Cleanup RPC clients on process exit
 __attribute__((destructor))
 static void vb_shutdown() {
     if (g_bank1_clnt) { clnt_destroy(g_bank1_clnt); g_bank1_clnt = nullptr; }
@@ -45,6 +49,7 @@ static void vb_shutdown() {
 // Helper: determine which bank handles an account
 enum class BankTarget { BANK1, BANK2, UNKNOWN };
 
+// Route by account prefix: 'A' → Bank1, 'B' → Bank2
 static BankTarget route_account(const char* acct) {
     if (!acct || std::strlen(acct) == 0) return BankTarget::UNKNOWN;
     if (acct[0] == 'A') return BankTarget::BANK1;
@@ -54,12 +59,14 @@ static BankTarget route_account(const char* acct) {
 
 
 // RPC HANDLERS
+// Ping endpoint to check middleware availability
 extern "C" int* vb_ping_VB_VERS_svc(struct svc_req* /*rqstp*/) {
     static int ok = 1;
     fprintf(stderr, "[VB] VB_ping called\n");
     return &ok;
 }
 
+// Debit: validate arguments, route to correct bank, propagate status
 extern "C" int* vb_debit_VB_VERS_svc(char* account, int amount_cents, struct svc_req* /*rqstp*/) {
     static int status = -1;
     if (!account || amount_cents <= 0) {
@@ -84,7 +91,8 @@ extern "C" int* vb_debit_VB_VERS_svc(char* account, int amount_cents, struct svc
     }
 
     if (!res) {
-        fprintf(stderr, "[VB] debit RPC call failed\n");
+        if (tgt == BankTarget::BANK1) clnt_perror(g_bank1_clnt, "[VB] debit -> Bank1 RPC failed");
+        else                          clnt_perror(g_bank2_clnt, "[VB] debit -> Bank2 RPC failed");
         status = -1;
         return &status;
     }
@@ -93,7 +101,7 @@ extern "C" int* vb_debit_VB_VERS_svc(char* account, int amount_cents, struct svc
     return &status;
 }
 
-
+// Credit: validate arguments, route to correct bank, propagate status
 extern "C" int* vb_credit_VB_VERS_svc(char* account, int amount_cents, struct svc_req* /*rqstp*/) {
     static int status = -1;
     if (!account || amount_cents <= 0) {
@@ -118,7 +126,8 @@ extern "C" int* vb_credit_VB_VERS_svc(char* account, int amount_cents, struct sv
     }
 
     if (!res) {
-        fprintf(stderr, "[VB] credit RPC call failed\n");
+        if (tgt == BankTarget::BANK1) clnt_perror(g_bank1_clnt, "[VB] credit -> Bank1 RPC failed");
+        else                          clnt_perror(g_bank2_clnt, "[VB] credit -> Bank2 RPC failed");
         status = -1;
         return &status;
     }
@@ -127,6 +136,7 @@ extern "C" int* vb_credit_VB_VERS_svc(char* account, int amount_cents, struct sv
     return &status;
 }
 
+// Transfer: debit source then credit destination; shallow rollback on credit failure
 extern "C" int* vb_transfer_VB_VERS_svc(char* from_acct, char* to_acct, int amount_cents, struct svc_req* /*rqstp*/) {
     static int status = -1;
 
@@ -166,7 +176,8 @@ extern "C" int* vb_transfer_VB_VERS_svc(char* from_acct, char* to_acct, int amou
     // Step 1: debit source
     int* dres = do_debit(from_acct, amount_cents);
     if (!dres) {
-        fprintf(stderr, "[VB] transfer: debit RPC failed\n");
+        clnt_perror((from_tgt == BankTarget::BANK1 ? g_bank1_clnt : g_bank2_clnt),
+                "[VB] transfer: debit RPC failed");
         status = -1;
         return &status;
     }
@@ -180,7 +191,8 @@ extern "C" int* vb_transfer_VB_VERS_svc(char* from_acct, char* to_acct, int amou
     // Step 2: credit destination
     int* cres = do_credit(to_acct, amount_cents);
     if (!cres) {
-        fprintf(stderr, "[VB] transfer: credit RPC failed, attempting rollback\n");
+        clnt_perror((to_tgt == BankTarget::BANK1 ? g_bank1_clnt : g_bank2_clnt),
+                "[VB] transfer: credit RPC failed");
         // best-effort rollback (credit back source)
         int* rb = do_credit(from_acct, amount_cents);
         (void)rb; // ignore result

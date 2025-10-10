@@ -3,14 +3,16 @@
 #include <sqlite3.h>
 #include "bank1.h"
 
-// Global DB handle for BANK1
+// Global DB handle; initialized at process start and closed on exit
 static sqlite3* g_db = nullptr;
 
+// Uniform error reporting for SQLite operations
 static void db_fail(const char* where, int rc, const char* err = nullptr) {
     fprintf(stderr, "[BANK1][DB] %s failed (rc=%d)%s%s\n",
             where, rc, err ? ": " : "", err ? err : "");
 }
 
+// Process constructor: open DB, set pragmas, ensure schema exists
 __attribute__((constructor))
 static void bank1_startup() {
     const char* path = "bank1/bank1.db";
@@ -19,9 +21,11 @@ static void bank1_startup() {
         db_fail("sqlite3_open(bank1.db)", rc, sqlite3_errmsg(g_db));
         return;
     }
+    // Use WAL for better concurrency; avoid busy loops with a timeout
     sqlite3_exec(g_db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
     sqlite3_busy_timeout(g_db, 5000);
 
+    // Minimal schema: accounts keyed by id, integer balance in cents
     const char* schema =
         "BEGIN;"
         "CREATE TABLE IF NOT EXISTS accounts ("
@@ -39,6 +43,7 @@ static void bank1_startup() {
     }
 }
 
+// Process destructor: close DB handle if open
 __attribute__((destructor))
 static void bank1_shutdown() {
     if (g_db) {
@@ -49,6 +54,7 @@ static void bank1_shutdown() {
 }
 
 // ================== HELPERS ==================
+// Transaction helpers; IMMEDIATE reduces contention on updates
 static bool begin_immediate() {
     char* err = nullptr;
     int rc = sqlite3_exec(g_db, "BEGIN IMMEDIATE;", nullptr, nullptr, &err);
@@ -58,6 +64,7 @@ static bool begin_immediate() {
 static void do_commit()  { sqlite3_exec(g_db, "COMMIT;",  nullptr, nullptr, nullptr); }
 static void do_rollback(){ sqlite3_exec(g_db, "ROLLBACK;", nullptr, nullptr, nullptr); }
 
+// Ensure an account row exists before applying deltas
 static bool ensure_account(const char* acct) {
     static const char* SQL = "INSERT OR IGNORE INTO accounts(account_id, balance) VALUES(?, 0);";
     sqlite3_stmt* st = nullptr;
@@ -71,6 +78,7 @@ static bool ensure_account(const char* acct) {
     return true;
 }
 
+// Read current balance; treat missing account as zero
 static bool get_balance(const char* acct, int& out) {
     static const char* SQL = "SELECT balance FROM accounts WHERE account_id=?;";
     sqlite3_stmt* st = nullptr;
@@ -95,6 +103,7 @@ static bool get_balance(const char* acct, int& out) {
     }
 }
 
+// Update balance by delta within the current transaction
 static bool update_balance(const char* acct, int delta) {
     static const char* SQL = "UPDATE accounts SET balance = balance + ? WHERE account_id=?;";
     sqlite3_stmt* st = nullptr;
@@ -110,6 +119,7 @@ static bool update_balance(const char* acct, int delta) {
 }
 
 // returns: 1 = OK, 2 = INSUFFICIENT_FUNDS, -1 = DB_ERROR
+// Debit path checks funds before applying a negative delta
 static int apply_delta_txn(const char* acct, int delta) {
     if (!begin_immediate()) return -1;
 
@@ -128,12 +138,14 @@ static int apply_delta_txn(const char* acct, int delta) {
 }
 
 // ================== RPC HANDLERS ==================
+// Basic ping handler for health checks
 extern "C" int* b1_ping_B_VERS_svc(struct svc_req* /*rqstp*/) {
     static int ok = 1;
     fprintf(stderr, "[BANK1] B1_ping called\n");
     return &ok;
 }
 
+// Credit endpoint: validate input and apply a positive delta
 extern "C" int* b1_credit_B_VERS_svc(char* account, int amount_cents, struct svc_req* /*rqstp*/) {
     static int status = -1;
     fprintf(stderr, "[BANK1] credit(%s, %d)\n", account ? account : "(null)", amount_cents);
@@ -142,6 +154,7 @@ extern "C" int* b1_credit_B_VERS_svc(char* account, int amount_cents, struct svc
     return &status;
 }
 
+// Debit endpoint: validate input and apply a negative delta with balance check
 extern "C" int* b1_debit_B_VERS_svc(char* account, int amount_cents, struct svc_req* /*rqstp*/) {
     static int status = -1;
     fprintf(stderr, "[BANK1] debit(%s, %d)\n", account ? account : "(null)", amount_cents);

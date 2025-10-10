@@ -84,3 +84,37 @@ clean:
 	rm -f $(VB_SERVER) $(B1_SERVER) $(B2_SERVER) $(CLIENT_BIN)
 
 .PHONY: all clean
+
+# --- DB paths ---
+DB1 := bank1/bank1.db
+DB2 := bank2/bank2.db
+
+.PHONY: reset-db test
+
+reset-db:
+	@rm -f $(DB1) $(DB1)-wal $(DB1)-shm $(DB2) $(DB2)-wal $(DB2)-shm
+	@echo "Reset DBs (they'll be recreated when servers start)."
+
+test: all
+	@set -e; \
+	rm -f $(DB1) $(DB1)-wal $(DB1)-shm $(DB2) $(DB2)-wal $(DB2)-shm; \
+	pgrep rpcbind >/dev/null 2>&1 || (rpcbind -w >/dev/null 2>&1 & sleep 0.2); \
+	./bank1/bank1_server  & echo $$! >  .pids; \
+	./bank2/bank2_server  & echo $$! >> .pids; \
+	sleep 1; \
+	./middleware/vb_server & echo $$! >> .pids; \
+	sleep 1; \
+	{ \
+	  echo "VB_ping"; \
+	  echo "credit A12345 100"; \
+	  echo "credit B12345 100"; \
+	  echo "transfer A12345 B12345 25"; \
+	  echo "transfer B12345 A12345 10"; \
+	  echo "transfer B12345 A12345 120"; \
+	  echo "quit"; \
+	} | ./client/client localhost; \
+	echo "=== Bank1 ==="; \
+	sqlite3 $(DB1) "SELECT account_id, balance FROM accounts ORDER BY account_id;"; \
+	echo "=== Bank2 ==="; \
+	sqlite3 $(DB2) "SELECT account_id, balance FROM accounts ORDER BY account_id;"; \
+	xargs -r kill < .pids; rm -f .pids

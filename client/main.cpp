@@ -8,6 +8,7 @@
 #include "virtual_bank.h"
 
 // dollars string -> cents (int). Accepts "100" or "100.25".
+// Minimal parser with sign handling and up to 2 fractional digits.
 static bool dollars_to_cents(const std::string& s, int& out) {
     // simple parser: up to 2 decimal places
     long sign = 1;
@@ -48,6 +49,7 @@ static bool dollars_to_cents(const std::string& s, int& out) {
     return true;
 }
 
+// Basic usage information printed on invalid args.
 static void usage(const char* argv0) {
     std::fprintf(stderr,
         "Usage:\n"
@@ -62,9 +64,11 @@ static void usage(const char* argv0) {
 }
 
 int main(int argc, char** argv) {
+    // Require middleware hostname
     if (argc < 2) { usage(argv[0]); return 1; }
     const char* host = argv[1];
 
+    // Create ONC RPC client to the middleware service
     CLIENT* clnt = clnt_create(host, VIRTUAL_BANK_PROG, VIRTUAL_BANK_VERS, "netpath");
     if (!clnt) { clnt_pcreateerror(host); return 2; }
 
@@ -75,6 +79,7 @@ int main(int argc, char** argv) {
         clnt_perror(clnt, "VB_ping failed");
     }
 
+    // Simple REPL reading commands from stdin
     std::string line;
     std::cout << ">> ";
     while (std::getline(std::cin, line)) {
@@ -87,10 +92,12 @@ int main(int argc, char** argv) {
             std::string acct, amt_str;
             iss >> acct >> amt_str;
             int cents;
+            // Validate input and convert to cents
             if (acct.empty() || !dollars_to_cents(amt_str, cents) || cents <= 0) {
                 std::cout << "ERR usage: credit <account> <amount>\n>> ";
                 continue;
             }
+            // Forward to middleware RPC
             int* res = vb_credit_VB_VERS((char*)acct.c_str(), cents, clnt);
             if (!res) clnt_perror(clnt, "VB_credit"); else std::cout << "status=" << *res << "\n";
         } else if (cmd == "debit") {
@@ -111,6 +118,7 @@ int main(int argc, char** argv) {
                 std::cout << "ERR usage: transfer <from> <to> <amount>\n>> ";
                 continue;
             }
+            // Transfer delegates to middleware which routes to banks
             int* res = vb_transfer_VB_VERS((char*)from.c_str(), (char*)to.c_str(), cents, clnt);
             if (!res) clnt_perror(clnt, "VB_transfer"); else std::cout << "status=" << *res << "\n";
         } else {
@@ -119,6 +127,7 @@ int main(int argc, char** argv) {
         std::cout << ">> ";
     }
 
+    // Cleanup RPC client
     clnt_destroy(clnt);
     return 0;
 }
